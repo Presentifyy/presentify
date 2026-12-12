@@ -13,7 +13,10 @@ class CameraReader:
     """Reads a camera stream in a background thread and keeps only the newest frame."""
 
     def __init__(self, camera_id, url):
-        self.camera_id, self.url = camera_id, url
+        # Why: "0", "1"... means a webcam plugged into this computer (OpenCV wants an int);
+        # anything else is a stream URL such as a phone's http://<ip>:8080/video.
+        url = str(url).strip()
+        self.camera_id, self.url = camera_id, int(url) if url.isdigit() else url
         self.frame, self.lock, self.running = None, threading.Lock(), True
         self.last_frame_time = 0.0  # monotonic time of the newest frame
         threading.Thread(target=self._loop, daemon=True).start()

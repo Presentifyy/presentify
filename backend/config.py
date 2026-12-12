@@ -5,7 +5,10 @@ from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
 
-load_dotenv()
+# Why: anchor paths to the project root (the folder above backend/), so the
+# scripts work no matter which folder you run them from, on any OS.
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+load_dotenv(os.path.join(BASE_DIR, ".env"))
 
 
 def _str(name, default=""):
@@ -65,7 +68,7 @@ WARDEN_CHAT_IDS = _list("WARDEN_CHAT_IDS") or ([TELEGRAM_CHAT_ID] if TELEGRAM_CH
 ADMIN_PASSWORD = _str("ADMIN_PASSWORD")
 
 # Local file paths (all inside data/, which git ignores)
-DATA_DIR = "data"
+DATA_DIR = os.path.join(BASE_DIR, "data")
 EMB_DIR = os.path.join(DATA_DIR, "embeddings")
 META_FILE = os.path.join(DATA_DIR, "students.json")
 SNAPSHOT_DIR = os.path.join(DATA_DIR, "snapshots")
