@@ -162,3 +162,137 @@ def sync_students(db):
     db.transaction([(sql, (s["roll_no"], s["name"], s.get("room"), s.get("link_code")))
                     for s in meta.values()])
     return len(meta)
+
+# ---------------------------------------------------------------- section 3: writer thread
+
+
+class Writer:
+    """All writes go through this queue. The video loop only calls put(); a background
+    thread writes, and on failure keeps the event and retries with backoff."""
+
+    def __init__(self):
+        self.q = queue.Queue()
+        self.db = Database()
+        self.online = True
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def put(self, statements):
+        """statements: list of (sql, params), written together as one transaction."""
+        self.q.put(statements)
+
+    def _loop(self):
+        while True:
+            item = self.q.get()
+            delay = 1
+            while True:  # Why: never drop an event; retry until it is written
+                try:
+                    self.db.transaction(item)
+                    if not self.online:
+                        print("[db] database reachable again, queued events are being written")
+                        self.online = True
+                    break
+                except Exception as e:
+                    if self._is_bad_data(e):
+                        print(f"[db] WARNING dropped an invalid event: {e}")
+                        self.db.close()
+                        break
+                    if self.online:
+                        print(f"[db] database unreachable ({type(e).__name__}), will keep retrying")
+                        self.online = False
+                    self.db.close()
+                    time.sleep(delay)
+                    delay = min(delay * 2, 30)
+            self.q.task_done()
+
+    @staticmethod
+    def _is_bad_data(e):
+        # Why: a constraint error will never succeed, so retrying it forever would block the queue.
+        name = type(e).__name__
+        return name in ("IntegrityError", "CheckViolation", "ForeignKeyViolation",
+                        "UniqueViolation", "NotNullViolation", "ProgrammingError")
+
+
+# ---------------------------------------------------------------- section 4: read cache
+
+
+class Cache:
+    """What the video loop needs to read, refreshed every 2 s by a poll thread.
+    Reading a dict is instant, so the video never waits for the database."""
+
+    def __init__(self, poll_seconds=2):
+        self.db = Database()
+        self.lock = threading.Lock()
+        self.students = {}      # roll_no -> {"name", "room", "telegram_chat_id", "on_leave"}
+        self.status = {}        # roll_no -> "IN" / "OUT"
+        self.session_id = None  # active roll-call session id, or None
+        self.safe = set()       # roll_nos already marked safe in the active session
+        self.poll_seconds = poll_seconds
+        self.refresh()
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def refresh(self):
+        try:
+            students = self.db.query("SELECT roll_no, name, room, telegram_chat_id, on_leave FROM students")
+            status = self.db.query("SELECT roll_no, status FROM student_status")
+            sess = self.db.query("SELECT id FROM rollcall_sessions WHERE ended_at IS NULL "
+                                 "ORDER BY id DESC LIMIT 1")
+            sid = sess[0]["id"] if sess else None
+            safe = self.db.query("SELECT roll_no FROM rollcall_entries WHERE session_id = ? AND safe = 1",
+                                 (sid,)) if sid else []
+        except Exception:
+            self.db.close()  # keep the last good values; the writer reports outages
+            return
+        with self.lock:
+            self.students = {r["roll_no"]: r for r in students}
+            self.status = {r["roll_no"]: r["status"] for r in status}
+            self.session_id, self.safe = sid, {r["roll_no"] for r in safe}
+
+    def _loop(self):
+        while True:
+            time.sleep(self.poll_seconds)
+            self.refresh()
+
+    def get_status(self, roll_no):
+        with self.lock:
+            return self.status.get(roll_no)
+
+    def set_status(self, roll_no, status):
+        # Why: update immediately after a local write, before the next poll.
+        with self.lock:
+            self.status[roll_no] = status
+
+
+# ---------------------------------------------------------------- section 5: self-test
+
+
+def self_test():
+    print(f"Backend: {config.DB_BACKEND}"
+          + (f" ({config.SQLITE_PATH})" if config.DB_BACKEND == "sqlite" else " (DATABASE_URL set)"))
+    db = Database()
+    init_schema(db)
+    print("1. Schema created / migrated: OK")
+    print(f"2. Students synced from students.json: {sync_students(db)}")
+
+    writer = Writer()
+    now = config.now()
+    writer.put([("INSERT INTO attendance (roll_no, direction, timestamp, confidence, note) "
+                 "VALUES (?, ?, ?, ?, ?)", (None, "UNKNOWN", now, 0.0, "self-test"))])
+    writer.q.join()  # wait until the writer thread has written it
+    rows = db.query("SELECT id, timestamp FROM attendance WHERE note = ? ORDER BY id DESC LIMIT 1",
+                    ("self-test",))
+    assert rows, "test row was not written"
+    print(f"3. Writer queue wrote a test row at {to_local(rows[0]['timestamp']):%Y-%m-%d %H:%M:%S %Z}: OK")
+    db.execute("DELETE FROM attendance WHERE note = ?", ("self-test",))
+    print("4. Test row deleted: OK")
+
+    cache = Cache()
+    print(f"5. Cache: {len(cache.students)} students, {len(cache.status)} with a status, "
+          f"active roll-call: {cache.session_id}")
+    for r in db.query("SELECT roll_no, name, room, link_code, telegram_chat_id FROM students ORDER BY room"):
+        linked = "linked" if r["telegram_chat_id"] else f"code {r['link_code']}"
+        print(f"   - {r['name']} ({r['roll_no']}), room {r['room']}, Telegram: {linked}")
+    print("Self-test passed.")
+
+
+if __name__ == "__main__":
+    self_test()
