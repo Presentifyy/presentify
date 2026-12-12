@@ -34,3 +34,35 @@ class Matcher:
         if score >= config.MATCH_THRESHOLD:
             return self.roll_nos[i], self.names[i], score
         return None, "UNKNOWN", score
+
+
+class Voter:
+    """Confirm an identity only if it was seen in at least `need` of the last `size` detection cycles.
+    Why: one bad frame can mis-match; 3 of 5 agreeing frames is far more reliable."""
+
+    def __init__(self, size=5, need=3):
+        self.history, self.size, self.need = [], size, need
+
+    def add_cycle(self, ids):
+        self.history = (self.history + [set(ids)])[-self.size:]
+
+    def confirmed(self, id_):
+        return sum(id_ in cycle for cycle in self.history) >= self.need
+
+    def clear(self):
+        self.history = []
+
+
+class Cooldown:
+    """At most one event per key (e.g. (roll_no, mode)) every `seconds`."""
+
+    def __init__(self):
+        self.last = {}
+
+    def ready(self, key, seconds):
+        import time
+        now = time.monotonic()
+        if now - self.last.get(key, -1e9) < seconds:
+            return False
+        self.last[key] = now
+        return True

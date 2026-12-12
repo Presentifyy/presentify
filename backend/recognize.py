@@ -1,68 +1,120 @@
-"""Live loop. Milestone 3: detect + match, show name and score. Rules come in Milestone 4."""
+"""Live loop: camera -> detect -> match -> vote -> attendance rules -> writer queue.
+Keys: i = ENTRY, o = EXIT, q = quit.  Run with --demo for a 5 s cooldown."""
+import argparse
+import time
 import warnings
 
 import cv2
 from insightface.app import FaceAnalysis
 
 import config
+import db
 from camera_reader import CameraReader
-from matcher import Matcher
+from matcher import Cooldown, Matcher, Voter
 
 warnings.filterwarnings("ignore", category=FutureWarning)  # harmless scikit-image notice
 
-GREEN, RED = (0, 200, 0), (0, 0, 255)
+GREEN, RED, WHITE = (0, 200, 0), (0, 0, 255), (255, 255, 255)
+MODE_KEYS = {ord("i"): "ENTRY", ord("I"): "ENTRY", ord("o"): "EXIT", ord("O"): "EXIT"}
+
+INSERT_ATT = ("INSERT INTO attendance (roll_no, direction, timestamp, confidence, note) "
+              "VALUES (?, ?, ?, ?, ?)")
+UPSERT_STATUS = ("INSERT INTO student_status (roll_no, status, last_seen) VALUES (?, ?, ?) "
+                 "ON CONFLICT (roll_no) DO UPDATE SET status = excluded.status, last_seen = excluded.last_seen")
+TOUCH_STATUS = "UPDATE student_status SET last_seen = ? WHERE roll_no = ?"
 
 
-def detect(app, matcher, frame):
-    """Return [(bbox, roll_no, name, score)] for faces wide enough to trust."""
-    results = []
-    for f in app.get(frame):
-        if f.bbox[2] - f.bbox[0] < config.MIN_FACE_WIDTH:
-            continue  # Why: tiny faces give unreliable embeddings
-        roll, name, score = matcher.match(f.normed_embedding)
-        results.append((f.bbox, roll, name, score))
-        print(f"{name:<25} score={score:.2f}")  # use these numbers to tune MATCH_THRESHOLD
-    return results
+class Recognizer:
+    def __init__(self, cooldown_seconds):
+        self.app = FaceAnalysis(name="buffalo_l", providers=["CPUExecutionProvider"])
+        self.app.prepare(ctx_id=-1, det_size=(640, 640))
+        self.matcher, self.voter, self.cooldown = Matcher(), Voter(), Cooldown()
+        self.cooldown_seconds = cooldown_seconds
+        setup = db.Database()           # one-time setup on the main thread
+        db.init_schema(setup)
+        db.sync_students(setup)
+        setup.close()
+        self.writer, self.cache = db.Writer(), db.Cache()
+        self.mode, self.results, self.flash = "ENTRY", [], {}  # flash: roll_no -> (text, until)
 
+    def detect(self, frame):
+        """Fresh detection: match every face, then vote. Only fresh results are ever logged."""
+        self.results = []
+        for f in self.app.get(frame):
+            if f.bbox[2] - f.bbox[0] < config.MIN_FACE_WIDTH:
+                continue  # tiny faces give unreliable embeddings
+            roll, name, score = self.matcher.match(f.normed_embedding)
+            self.results.append((f.bbox, roll, name, score))
+        self.voter.add_cycle(r[1] or "UNKNOWN" for r in self.results)
+        for _, roll, name, score in self.results:
+            if roll and self.voter.confirmed(roll):
+                self.on_confirmed(roll, name, score)
 
-def draw(frame, results, mode):
-    for bbox, roll, name, score in results:
-        x1, y1, x2, y2 = map(int, bbox)
-        color = GREEN if roll else RED
-        cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
-        cv2.putText(frame, f"{name} {score:.2f}", (x1, y1 - 10 if y1 > 30 else y2 + 25),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2)
-    cv2.putText(frame, f"MODE: {mode}  threshold={config.MATCH_THRESHOLD}", (20, 40),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
+    def on_confirmed(self, roll, name, score):
+        """ENTRY -> IN, EXIT -> OUT. No duplicate row if the status would not change."""
+        if not self.cooldown.ready((roll, self.mode), self.cooldown_seconds):
+            return
+        new, now = ("IN" if self.mode == "ENTRY" else "OUT"), config.now()
+        current = self.cache.get_status(roll)
+        if current == new:
+            self.writer.put([(TOUCH_STATUS, (now, roll))])
+            self.show(roll, f"already {new}")
+            return
+        note = "no prior IN" if new == "OUT" and current is None else None
+        self.writer.put([(INSERT_ATT, (roll, new, now, round(score, 3), note)),
+                         (UPSERT_STATUS, (roll, new, now))])  # one transaction
+        self.cache.set_status(roll, new)                      # update cache immediately
+        self.show(roll, f"marked {new} {now:%H:%M}")
+        print(f"[{now:%H:%M:%S}] {name} ({roll}) -> {new}  score={score:.2f}" + (f"  ({note})" if note else ""))
+
+    def show(self, roll, text, seconds=2):
+        self.flash[roll] = (text, time.monotonic() + seconds)
+
+    def set_mode(self, mode):
+        if mode != self.mode:
+            self.mode = mode
+            self.voter.clear()  # Why: votes from the old mode must not count in the new one
+
+    def draw(self, frame):
+        for bbox, roll, name, score in self.results:
+            x1, y1, x2, y2 = map(int, bbox)
+            color = GREEN if roll else RED
+            cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
+            cv2.putText(frame, f"{name} {score:.2f}", (x1, y1 - 10 if y1 > 30 else y2 + 25),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2)
+            text, until = self.flash.get(roll, ("", 0))
+            if roll and time.monotonic() < until:
+                cv2.putText(frame, text, (x1, y2 + 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, color, 2)
+        cv2.putText(frame, f"MODE: {self.mode}", (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 1, WHITE, 2)
 
 
 def main():
-    app = FaceAnalysis(name="buffalo_l", providers=["CPUExecutionProvider"])
-    app.prepare(ctx_id=-1, det_size=(640, 640))
-    matcher = Matcher()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--demo", action="store_true", help="5 second cooldown for live demos")
+    args = parser.parse_args()
+    rec = Recognizer(5 if args.demo else config.COOLDOWN_SECONDS)
     cam = CameraReader("cam1", config.CAMERA_URL)
-    count, results, mode = 0, [], "ENTRY"
+    count = 0
     try:
         while True:
             frame = cam.read()
             if frame is None:
-                results = []  # never reuse boxes from a frozen stream
+                rec.results = []  # never reuse boxes from a frozen stream
             else:
                 count += 1
                 if count % config.DETECT_EVERY_N_FRAMES == 0:
-                    results = detect(app, matcher, frame)
-                draw(frame, results, mode)
+                    rec.detect(frame)
+                rec.draw(frame)
                 cv2.imshow("Presentify", frame)
             key = cv2.waitKey(30) & 0xFF
-            if key in (ord("i"), ord("I")):
-                mode = "ENTRY"
-            elif key in (ord("o"), ord("O")):
-                mode = "EXIT"
+            if key in MODE_KEYS:
+                rec.set_mode(MODE_KEYS[key])
             elif key in (ord("q"), ord("Q")):
                 break
     finally:
         cam.stop()
         cv2.destroyAllWindows()
+        rec.writer.q.join()  # Why: flush queued events before exiting
 
 
 if __name__ == "__main__":
