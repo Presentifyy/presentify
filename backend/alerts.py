@@ -1,17 +1,18 @@
-"""Alerts: snapshots (stay on this laptop), alert rows, and fail-safe Telegram messages."""
+"""Alerts: snapshots (stay on this laptop), alert rows, and fail-safe email messages."""
 import os
 import threading
 import time
 from datetime import datetime, timedelta
 
 import cv2
-import requests
+import smtplib
+from email.message import EmailMessage
 
 import config
 
-INSERT_ALERT = ("INSERT INTO alerts (type, roll_no, timestamp, details, snapshot_path, sent_telegram) "
+INSERT_ALERT = ("INSERT INTO alerts (type, roll_no, timestamp, details, snapshot_path, sent_email) "
                 "VALUES (?, ?, ?, ?, ?, 0)")
-MARK_SENT = "UPDATE alerts SET sent_telegram = 1 WHERE type = ? AND timestamp = ?"
+MARK_SENT = "UPDATE alerts SET sent_email = 1 WHERE type = ? AND timestamp = ?"
 
 
 def cleanup_snapshots():
@@ -41,37 +42,37 @@ def save_snapshot(frame, kind, bbox=None):
     return name
 
 
-def send_telegram(chat_ids, text, on_success=None):
-    """Send text in a background thread (5 s timeout). Never raises, never blocks the video."""
-    if not config.TELEGRAM_BOT_TOKEN or not chat_ids:
-        return  # no token: skip sending, everything else still works
+def send_email(recipients, subject, body, on_success=None):
+    """Send a plain-text email in a background thread. Never raises, never blocks the video.
+    Text only: names, roll numbers, rooms, status and times, never face images."""
+    if not config.EMAIL_ENABLED or not recipients:
+        return  # email not configured: skip sending, everything else still works
 
     def worker():
-        url = f"https://api.telegram.org/bot{config.TELEGRAM_BOT_TOKEN}/sendMessage"
-        ok_all = True
-        for chat in chat_ids:
-            try:
-                r = requests.post(url, data={"chat_id": chat, "text": text}, timeout=5)
-                ok_all &= r.ok
-                if not r.ok:
-                    print(f"[telegram] WARNING send failed: HTTP {r.status_code}")
-            except Exception as e:  # message only, never the URL (it contains the token)
-                ok_all = False
-                print(f"[telegram] WARNING send failed: {type(e).__name__}")
-        if ok_all and on_success:
-            on_success()
+        msg = EmailMessage()
+        msg["From"], msg["To"], msg["Subject"] = config.SMTP_USER, ", ".join(recipients), subject
+        msg.set_content(body)
+        try:
+            with smtplib.SMTP(config.SMTP_HOST, config.SMTP_PORT, timeout=10) as smtp:
+                smtp.starttls()
+                smtp.login(config.SMTP_USER, config.SMTP_PASSWORD)
+                smtp.send_message(msg)
+            if on_success:
+                on_success()
+        except Exception as e:  # print the error type only, never the password
+            print(f"[email] WARNING send failed: {type(e).__name__}")
 
     threading.Thread(target=worker, daemon=True).start()
 
 
-def create_alert(writer, kind, roll_no, details, snapshot=None, telegram_text=None):
-    """Queue the alert row; if a Telegram text is given, send it to the wardens and
-    set sent_telegram = 1 only after it succeeds."""
+def create_alert(writer, kind, roll_no, details, snapshot=None, email=None):
+    """Queue the alert row. If email=(subject, body) is given, email the wardens and
+    set sent_email = 1 only after it succeeds."""
     ts = config.now()
     writer.put([(INSERT_ALERT, (kind, roll_no, ts, details, snapshot))])
-    if telegram_text:
-        send_telegram(config.WARDEN_CHAT_IDS, telegram_text,
-                      on_success=lambda: writer.put([(MARK_SENT, (kind, ts))]))
+    if email:
+        send_email(config.WARDEN_EMAILS, email[0], email[1],
+                   on_success=lambda: writer.put([(MARK_SENT, (kind, ts))]))
     print(f"[alert] {kind}: {details}")
 
 

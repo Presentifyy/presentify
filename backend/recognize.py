@@ -87,7 +87,9 @@ class Recognizer:
         snap = alerts.save_snapshot(frame, "tailgate")
         alerts.create_alert(self.writer, "TAILGATING", known[0][1] if known else None,
                             f"Unknown person entered with {who}", snap,
-                            f"TAILGATING ALERT\nUnknown person entered with {who}\nTime: {now:%H:%M}")
+                            email=("Presentify: tailgating alert",
+                                   f"Unknown person entered with {who}\nTime: {now:%H:%M}\n"
+                                   f"A snapshot is stored on the recognizer laptop."))
 
     def student_text(self, roll):
         s = self.cache.students.get(roll, {})
@@ -111,8 +113,9 @@ class Recognizer:
         if new == "IN" and alerts.in_curfew(now):
             s = self.cache.students.get(roll, {})
             alerts.create_alert(self.writer, "LATE_ENTRY", roll, f"Entered at {now:%H:%M} after curfew",
-                                telegram_text=f"LATE ENTRY\nName: {name}\nRoll no: {roll}\n"
-                                              f"Room: {s.get('room', '?')}\nTime: {now:%H:%M}")
+                                email=(f"Presentify: late entry, {name}",
+                                       f"Name: {name}\nRoll no: {roll}\n"
+                                       f"Room: {s.get('room', '?')}\nTime: {now:%H:%M}"))
         print(f"[{now:%H:%M:%S}] {name} ({roll}) -> {new}  score={score:.2f}" + (f"  ({note})" if note else ""))
 
     def show(self, roll, text, seconds=2):
@@ -167,4 +170,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

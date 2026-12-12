@@ -110,12 +110,11 @@ def to_local(value):
 SCHEMA_FILE = {"sqlite": "schema_sqlite.sql", "postgres": "schema_postgres.sql"}
 
 # Columns added after the first version. Old databases get them via ALTER TABLE.
-# (SQLite cannot ALTER ADD a UNIQUE column, so uniqueness comes from an index instead.)
 MIGRATIONS = [
     ("students", "room", "TEXT"),
-    ("students", "telegram_chat_id", "TEXT"),
-    ("students", "link_code", "TEXT"),
+    ("students", "email", "TEXT"),
     ("students", "on_leave", "SMALLINT NOT NULL DEFAULT 0"),
+    ("alerts", "sent_email", "SMALLINT NOT NULL DEFAULT 0"),
 ]
 
 
@@ -140,7 +139,6 @@ def init_schema(db):
         if not column_exists(db, table, column):
             db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {coltype}")
             print(f"[db] migrated: added {table}.{column}")
-    db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_students_chat ON students(telegram_chat_id)")
 
 
 def load_students_json():
@@ -152,16 +150,15 @@ def load_students_json():
 
 def sync_students(db):
     """Upsert every enrolled student from students.json into the database.
-    The link code is only (re)set while the student has not linked Telegram yet,
-    so a used code is never brought back by a restart."""
+    on_leave is not touched, so the warden's dashboard setting survives restarts."""
     meta = load_students_json()
-    sql = ("INSERT INTO students (roll_no, name, room, link_code) VALUES (?, ?, ?, ?) "
+    sql = ("INSERT INTO students (roll_no, name, room, email) VALUES (?, ?, ?, ?) "
            "ON CONFLICT (roll_no) DO UPDATE SET name = excluded.name, room = excluded.room, "
-           "link_code = CASE WHEN students.telegram_chat_id IS NULL "
-           "THEN excluded.link_code ELSE students.link_code END")
-    db.transaction([(sql, (s["roll_no"], s["name"], s.get("room"), s.get("link_code")))
+           "email = excluded.email")
+    db.transaction([(sql, (s["roll_no"], s["name"], s.get("room"), s.get("email") or None))
                     for s in meta.values()])
     return len(meta)
+
 
 # ---------------------------------------------------------------- section 3: writer thread
 
@@ -222,7 +219,7 @@ class Cache:
     def __init__(self, poll_seconds=2):
         self.db = Database()
         self.lock = threading.Lock()
-        self.students = {}      # roll_no -> {"name", "room", "telegram_chat_id", "on_leave"}
+        self.students = {}      # roll_no -> {"name", "room", "email", "on_leave"}
         self.status = {}        # roll_no -> "IN" / "OUT"
         self.session_id = None  # active roll-call session id, or None
         self.safe = set()       # roll_nos already marked safe in the active session
@@ -232,7 +229,7 @@ class Cache:
 
     def refresh(self):
         try:
-            students = self.db.query("SELECT roll_no, name, room, telegram_chat_id, on_leave FROM students")
+            students = self.db.query("SELECT roll_no, name, room, email, on_leave FROM students")
             status = self.db.query("SELECT roll_no, status FROM student_status")
             sess = self.db.query("SELECT id FROM rollcall_sessions WHERE ended_at IS NULL "
                                  "ORDER BY id DESC LIMIT 1")
@@ -288,9 +285,8 @@ def self_test():
     cache = Cache()
     print(f"5. Cache: {len(cache.students)} students, {len(cache.status)} with a status, "
           f"active roll-call: {cache.session_id}")
-    for r in db.query("SELECT roll_no, name, room, link_code, telegram_chat_id FROM students ORDER BY room"):
-        linked = "linked" if r["telegram_chat_id"] else f"code {r['link_code']}"
-        print(f"   - {r['name']} ({r['roll_no']}), room {r['room']}, Telegram: {linked}")
+    for r in db.query("SELECT roll_no, name, room, email FROM students ORDER BY room"):
+        print(f"   - {r['name']} ({r['roll_no']}), room {r['room']}, email: {r['email'] or 'none'}")
     print("Self-test passed.")
 
 

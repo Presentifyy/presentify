@@ -2,8 +2,7 @@
 CREATE TABLE IF NOT EXISTS students (
     roll_no TEXT PRIMARY KEY, name TEXT NOT NULL, room TEXT,
     enrolled_at TEXT DEFAULT (datetime('now','localtime')),
-    telegram_chat_id TEXT UNIQUE,
-    link_code TEXT,
+    email TEXT,
     on_leave INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS attendance (
@@ -20,7 +19,7 @@ CREATE TABLE IF NOT EXISTS alerts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     type TEXT NOT NULL CHECK (type IN ('LATE_ENTRY','TAILGATING','UNKNOWN_FACE')),
     roll_no TEXT REFERENCES students(roll_no), timestamp TEXT NOT NULL,
-    details TEXT, snapshot_path TEXT, sent_telegram INTEGER NOT NULL DEFAULT 0
+    details TEXT, snapshot_path TEXT, sent_email INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS rollcall_sessions (
     id INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT NOT NULL, ended_at TEXT

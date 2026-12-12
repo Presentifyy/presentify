@@ -59,11 +59,13 @@ TAILGATE_WINDOW_SECONDS = _int("TAILGATE_WINDOW_SECONDS", 5)
 SNAPSHOT_RETENTION_DAYS = _int("SNAPSHOT_RETENTION_DAYS", 7)
 UPLOAD_SNAPSHOTS = _bool("UPLOAD_SNAPSHOTS", False)
 
-# Telegram
-TELEGRAM_BOT_TOKEN = _str("TELEGRAM_BOT_TOKEN")
-TELEGRAM_CHAT_ID = _str("TELEGRAM_CHAT_ID")
-# Why: keep the old single TELEGRAM_CHAT_ID working, but allow several wardens.
-WARDEN_CHAT_IDS = _list("WARDEN_CHAT_IDS") or ([TELEGRAM_CHAT_ID] if TELEGRAM_CHAT_ID else [])
+# Email (Gmail SMTP). SMTP_PASSWORD is a Gmail App Password, not your normal password.
+SMTP_HOST = _str("SMTP_HOST", "smtp.gmail.com")
+SMTP_PORT = _int("SMTP_PORT", 587)
+SMTP_USER = _str("SMTP_USER")
+SMTP_PASSWORD = _str("SMTP_PASSWORD")
+WARDEN_EMAILS = _list("WARDEN_EMAILS")
+EMAIL_ENABLED = bool(SMTP_USER and SMTP_PASSWORD)
 
 ADMIN_PASSWORD = _str("ADMIN_PASSWORD")
 
@@ -95,7 +97,8 @@ if __name__ == "__main__":
     print(f"COOLDOWN_SECONDS      = {COOLDOWN_SECONDS}")
     print(f"CURFEW                = {CURFEW_TIME:%H:%M} to {CURFEW_END:%H:%M} ({TIMEZONE})")
     print(f"REMINDER_MINUTES      = {REMINDER_MINUTES_BEFORE}")
-    print(f"TELEGRAM_BOT_TOKEN    = {'set' if TELEGRAM_BOT_TOKEN else 'not set'}")
-    print(f"WARDEN_CHAT_IDS       = {len(WARDEN_CHAT_IDS)} configured")
+    print(f"SMTP_USER             = {SMTP_USER or 'not set'}")
+    print(f"SMTP_PASSWORD         = {'set' if SMTP_PASSWORD else 'not set'}")
+    print(f"WARDEN_EMAILS         = {len(WARDEN_EMAILS)} configured")
     print(f"ADMIN_PASSWORD        = {'set' if ADMIN_PASSWORD else 'not set'}")
     print(f"Local time now        = {now():%Y-%m-%d %H:%M:%S %Z}")

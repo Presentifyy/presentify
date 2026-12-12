@@ -2,7 +2,6 @@
 import json
 import os
 import re
-import secrets
 import time
 
 import cv2
@@ -14,8 +13,6 @@ from camera_reader import CameraReader
 
 NUM_SAMPLES = 8
 WARN_EVERY_SECONDS = 5   # print "no frame" at most this often
-# Why: no 0/O or 1/I/L, so a student cannot mistype the code.
-CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 
 
 def load_meta():
@@ -23,15 +20,6 @@ def load_meta():
         with open(config.META_FILE) as fh:
             return json.load(fh)
     return {}
-
-
-def new_link_code(meta):
-    """A random 6 character code that no other student currently has."""
-    used = {s.get("link_code") for s in meta.values()}
-    while True:
-        code = "".join(secrets.choice(CODE_ALPHABET) for _ in range(6))
-        if code not in used:
-            return code
 
 
 def check_face(faces):
@@ -101,6 +89,7 @@ def main():
     name = input("Full name: ").strip()
     roll_no = input("Roll no: ").strip()
     room = input("Room: ").strip()
+    email = input("Email (for curfew reminders, optional): ").strip()
     if not name or not roll_no or not room:
         raise SystemExit("Name, roll no and room are required.")
     safe_id = re.sub(r"[^A-Za-z0-9_-]", "_", roll_no)
@@ -118,14 +107,18 @@ def main():
     np.savez(os.path.join(config.EMB_DIR, f"{safe_id}.npz"), template=template, samples=samples)
 
     meta = load_meta()
-    code = new_link_code(meta)
-    meta[safe_id] = {"name": name, "roll_no": roll_no, "room": room, "link_code": code}
+    meta[safe_id] = {"name": name, "roll_no": roll_no, "room": room, "email": email}
     with open(config.META_FILE, "w") as fh:
         json.dump(meta, fh, indent=2)
 
     print(f"Saved {name} ({roll_no}), room {room}.")
-    print(f"Tell the student to message the bot: /link {code}")
+    print(f"Reminder emails go to: {email or 'nobody (no email given)'}")
 
 
 if __name__ == "__main__":
     main()
+
+    import db  # Why: copy the new student to the database straight away
+    d = db.Database()
+    db.init_schema(d)
+    db.sync_students(d)
