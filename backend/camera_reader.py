@@ -1,11 +1,21 @@
-import cv2, threading, time, os
+import os
+import threading
+import time
+
+import cv2
 
 os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp"  # stabler RTSP
 
+STALE_SECONDS = 2.0  # a frame older than this is treated as "no frame"
+
+
 class CameraReader:
+    """Reads a camera stream in a background thread and keeps only the newest frame."""
+
     def __init__(self, camera_id, url):
         self.camera_id, self.url = camera_id, url
         self.frame, self.lock, self.running = None, threading.Lock(), True
+        self.last_frame_time = 0.0  # monotonic time of the newest frame
         threading.Thread(target=self._loop, daemon=True).start()
 
     def _loop(self):
@@ -18,39 +28,18 @@ class CameraReader:
                     break                      # stream dropped, reconnect
                 with self.lock:
                     self.frame = f             # keep only the newest frame
+                    self.last_frame_time = time.monotonic()
             cap.release()
             time.sleep(2)                      # wait, then auto-reconnect
 
     def read(self):
+        # Why: if the stream froze, an old frame would make us log people who already left.
         with self.lock:
-            return None if self.frame is None else self.frame.copy()
+            if self.frame is None:
+                return None
+            if time.monotonic() - self.last_frame_time > STALE_SECONDS:
+                return None
+            return self.frame.copy()
 
     def stop(self):
         self.running = False
-
-cam = CameraReader("cam1", "http://192.168.18.12:8080/video")
-direction = "IN"
-
-while True:
-    frame = cam.read()
-    if frame is not None:
-        cv2.putText(frame, f"MODE: {direction}", (20, 40),
-                    cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
-        cv2.imshow("camera", frame)
-
-    key = cv2.waitKey(1) & 0xFF
-    if key != 255:
-        print("key code:", key)
-
-    if key in (ord("i"), ord("I")):
-        direction = "IN"
-        print("Mode changed to IN at", time.strftime("%H:%M:%S"))
-    elif key in (ord("o"), ord("O")):
-        direction = "OUT"
-        print("Mode changed to OUT at", time.strftime("%H:%M:%S"))
-    elif key in (ord("q"), ord("Q")):
-        break
-
-cam.stop()
-cv2.destroyAllWindows()
-
