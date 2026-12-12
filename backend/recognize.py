@@ -8,6 +8,7 @@ import cv2
 from insightface.app import FaceAnalysis
 
 import config
+import alerts
 import db
 from camera_reader import CameraReader
 from matcher import Cooldown, Matcher, Voter
@@ -22,6 +23,7 @@ INSERT_ATT = ("INSERT INTO attendance (roll_no, direction, timestamp, confidence
 UPSERT_STATUS = ("INSERT INTO student_status (roll_no, status, last_seen) VALUES (?, ?, ?) "
                  "ON CONFLICT (roll_no) DO UPDATE SET status = excluded.status, last_seen = excluded.last_seen")
 TOUCH_STATUS = "UPDATE student_status SET last_seen = ? WHERE roll_no = ?"
+ALERT_COOLDOWN = 30  # seconds between unknown-face / tailgating alerts
 
 
 class Recognizer:
@@ -36,6 +38,8 @@ class Recognizer:
         setup.close()
         self.writer, self.cache = db.Writer(), db.Cache()
         self.mode, self.results, self.flash = "ENTRY", [], {}  # flash: roll_no -> (text, until)
+        self.last_known, self.last_unknown = 0.0, 0.0  # times of the latest confirmations
+        alerts.cleanup_snapshots()
 
     def detect(self, frame):
         """Fresh detection: match every face, then vote. Only fresh results are ever logged."""
@@ -46,9 +50,48 @@ class Recognizer:
             roll, name, score = self.matcher.match(f.normed_embedding)
             self.results.append((f.bbox, roll, name, score))
         self.voter.add_cycle(r[1] or "UNKNOWN" for r in self.results)
-        for _, roll, name, score in self.results:
+        for bbox, roll, name, score in self.results:
             if roll and self.voter.confirmed(roll):
+                self.last_known = time.monotonic()
                 self.on_confirmed(roll, name, score)
+        unknown = [r for r in self.results if r[1] is None]
+        if unknown and self.voter.confirmed("UNKNOWN"):
+            self.last_unknown = time.monotonic()
+            self.on_unknown(frame, unknown[0])
+        self.check_tailgating(frame)
+
+    def on_unknown(self, frame, result):
+        """Confirmed unknown face: cropped snapshot (kept locally) + UNKNOWN_FACE alert."""
+        if not self.cooldown.ready("UNKNOWN", ALERT_COOLDOWN):
+            return
+        bbox, _, _, score = result
+        snap = alerts.save_snapshot(frame, "unknown", bbox)
+        self.writer.put([(INSERT_ATT, (None, "UNKNOWN", config.now(), round(score, 3), None))])
+        alerts.create_alert(self.writer, "UNKNOWN_FACE", None,
+                            f"Unknown face at {self.mode} (best score {score:.2f})", snap)
+
+    def check_tailgating(self, frame):
+        """Heuristic: in ENTRY mode, flag (a) one frame with 2+ faces where at least one is
+        unknown, or (b) a known and an unknown face confirmed within TAILGATE_WINDOW_SECONDS."""
+        if self.mode != "ENTRY":
+            return
+        known = [r for r in self.results if r[1]]
+        crowded = len(self.results) >= 2 and len(known) < len(self.results)
+        close_in_time = (self.last_known and self.last_unknown and
+                         abs(self.last_known - self.last_unknown) <= config.TAILGATE_WINDOW_SECONDS)
+        if not (crowded or close_in_time) or not self.cooldown.ready("TAILGATE", ALERT_COOLDOWN):
+            return
+        self.last_known = self.last_unknown = 0.0  # one alert per pair
+        who = self.student_text(known[0][1]) if known else "another unrecognized person"
+        now = config.now()
+        snap = alerts.save_snapshot(frame, "tailgate")
+        alerts.create_alert(self.writer, "TAILGATING", known[0][1] if known else None,
+                            f"Unknown person entered with {who}", snap,
+                            f"TAILGATING ALERT\nUnknown person entered with {who}\nTime: {now:%H:%M}")
+
+    def student_text(self, roll):
+        s = self.cache.students.get(roll, {})
+        return f"{s.get('name', roll)} ({roll}, room {s.get('room', '?')})"
 
     def on_confirmed(self, roll, name, score):
         """ENTRY -> IN, EXIT -> OUT. No duplicate row if the status would not change."""
@@ -65,6 +108,11 @@ class Recognizer:
                          (UPSERT_STATUS, (roll, new, now))])  # one transaction
         self.cache.set_status(roll, new)                      # update cache immediately
         self.show(roll, f"marked {new} {now:%H:%M}")
+        if new == "IN" and alerts.in_curfew(now):
+            s = self.cache.students.get(roll, {})
+            alerts.create_alert(self.writer, "LATE_ENTRY", roll, f"Entered at {now:%H:%M} after curfew",
+                                telegram_text=f"LATE ENTRY\nName: {name}\nRoll no: {roll}\n"
+                                              f"Room: {s.get('room', '?')}\nTime: {now:%H:%M}")
         print(f"[{now:%H:%M:%S}] {name} ({roll}) -> {new}  score={score:.2f}" + (f"  ({note})" if note else ""))
 
     def show(self, roll, text, seconds=2):
@@ -119,3 +167,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
