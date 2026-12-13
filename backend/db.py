@@ -149,12 +149,12 @@ def load_students_json():
 
 
 def sync_students(db):
-    """Upsert every enrolled student from students.json into the database.
-    on_leave is not touched, so the warden's dashboard setting survives restarts."""
+    """Add newly enrolled students from students.json to the database.
+    Existing students are left alone: after enrollment, the dashboard's Students page
+    is where name, room, email and leave are edited, so a restart never undoes those edits."""
     meta = load_students_json()
     sql = ("INSERT INTO students (roll_no, name, room, email) VALUES (?, ?, ?, ?) "
-           "ON CONFLICT (roll_no) DO UPDATE SET name = excluded.name, room = excluded.room, "
-           "email = excluded.email")
+           "ON CONFLICT (roll_no) DO NOTHING")
     db.transaction([(sql, (s["roll_no"], s["name"], s.get("room"), s.get("email") or None))
                     for s in meta.values()])
     return len(meta)
