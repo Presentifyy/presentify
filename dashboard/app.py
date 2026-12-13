@@ -444,9 +444,104 @@ def page_history():
     data_table(ev, height=min(480, 40 + 35 * len(ev)))
 
 
+def active_session():
+    df = run("SELECT id, started_at FROM rollcall_sessions WHERE ended_at IS NULL ORDER BY id DESC LIMIT 1")
+    return None if df.empty else df.iloc[0]
+
+
+def rollcall_entries(sid):
+    df = run("SELECT s.name, e.roll_no, s.room, e.safe, e.safe_at, e.marked_by FROM rollcall_entries e "
+             "JOIN students s ON s.roll_no = e.roll_no WHERE e.session_id = %s ORDER BY s.room, s.name", (int(sid),))
+    df["Safe at"] = fmt(df["safe_at"], "%H:%M:%S")
+    return df
+
+
+def report_csv(df):
+    out = pd.DataFrame({"Name": df["name"], "Roll no": df["roll_no"], "Room": df["room"],
+                        "Status": df["safe"].map(lambda v: "SAFE" if v else "MISSING"),
+                        "Safe at": df["Safe at"], "Marked by": df["marked_by"].fillna("")})
+    return out.to_csv(index=False).encode()
+
+
+def start_rollcall():
+    """New session; everyone currently IN becomes the expected list."""
+    run("INSERT INTO rollcall_sessions (started_at) VALUES (%s)", (ts_param(datetime.now(TZ)),), fetch=False)
+    sid = int(active_session()["id"])
+    run("INSERT INTO rollcall_entries (session_id, roll_no) "
+        "SELECT %s, roll_no FROM student_status WHERE status = 'IN'", (sid,), fetch=False)
+
+
+def page_rollcall():
+    sess = active_session()
+    if sess is None:
+        hero("Emergency", "Emergency roll-call", "Account for every resident at the assembly point")
+        n_in = int(run("SELECT COUNT(*) AS n FROM student_status WHERE status = 'IN'")["n"][0])
+        panel("How it works",
+              f"<p>Starting a roll-call takes everyone currently marked <b>inside</b> "
+              f"(<b class='mono'>{n_in}</b> students right now) as the expected list. Students become safe "
+              f"when the camera scans them in <b>SAFE</b> mode (press <b class='mono'>s</b> on the recognizer), "
+              f"or when you mark them safe here.</p>")
+        if st.button("Start emergency roll-call", type="primary"):
+            start_rollcall()
+            st.rerun()
+        last = run("SELECT id, started_at, ended_at FROM rollcall_sessions ORDER BY id DESC LIMIT 1")
+        if not last.empty:
+            df = rollcall_entries(last["id"][0])
+            st.download_button(f"Download last report ({fmt(last['started_at'], '%d %b, %H:%M')[0]})",
+                               report_csv(df), "rollcall_report.csv", "text/csv")
+        return
+
+    sid = int(sess["id"])
+    hero("Emergency · live", "Roll-call in progress", f"Started at {fmt(pd.Series([sess['started_at']]), '%H:%M')[0]} · "
+         "refreshes every 5 seconds")
+    df = rollcall_entries(sid)
+    total, safe = len(df), int(df["safe"].astype(int).sum()) if len(df) else 0
+    pct = 100 * safe / total if total else 100
+    kpis([("Accounted for", f"{safe} of {total}", f"{pct:.0f}% safe", "green"),
+          ("Missing", total - safe, "sorted by room below", "red")])
+    html_block(f'<div class="bar" style="height:14px"><div style="width:{pct}%;background:#15803d"></div></div>')
+
+    left, right = st.columns([3, 2], gap="medium")
+    with left:
+        missing = df[df["safe"].astype(int) == 0]
+        st.markdown("#### Missing students")
+        if missing.empty:
+            empty("Everyone is accounted for", "You can end the roll-call.")
+        for _, r in missing.iterrows():
+            c1, c2 = st.columns([4, 1.3])
+            c1.markdown(f'<div class="who">{esc(r["name"])}</div><div class="sub">Room {esc(r["room"])} · '
+                        f'{esc(r["roll_no"])}</div>', unsafe_allow_html=True)
+            if c2.button("Mark safe", key=f"safe_{r['roll_no']}"):
+                run("UPDATE rollcall_entries SET safe = 1, safe_at = %s, marked_by = 'manual' "
+                    "WHERE session_id = %s AND roll_no = %s",
+                    (ts_param(datetime.now(TZ)), sid, r["roll_no"]), fetch=False)
+                st.rerun()
+    with right:
+        done = df[df["safe"].astype(int) == 1].sort_values("safe_at")
+        tbl = pd.DataFrame({"Student": done["name"], "Room": done["room"], "Safe at": done["Safe at"],
+                            "By": done["marked_by"].fillna("")})
+        panel("Accounted for", html_table(tbl, mono_cols=("Safe at",)) if not tbl.empty
+              else '<span class="sub">Nobody yet.</span>')
+        st.download_button("Export report (CSV)", report_csv(df), "rollcall_report.csv", "text/csv", width="stretch")
+        if st.session_state.get("confirm_end"):
+            st.warning("End this roll-call? Missing students stay listed in the report.")
+            a, b = st.columns(2)
+            if a.button("Yes, end it", type="primary", width="stretch"):
+                run("UPDATE rollcall_sessions SET ended_at = %s WHERE id = %s",
+                    (ts_param(datetime.now(TZ)), sid), fetch=False)
+                st.session_state.confirm_end = False
+                st.rerun()
+            if b.button("Cancel", width="stretch"):
+                st.session_state.confirm_end = False
+                st.rerun()
+        elif st.button("End roll-call", width="stretch"):
+            st.session_state.confirm_end = True
+            st.rerun()
+
+
 PAGES = {"Overview": page_overview, "Live Activity": page_live, "Who's Inside": page_inside,
-         "Alerts": page_alerts, "Attendance History": page_history}
-LIVE_PAGES = {"Overview", "Live Activity", "Alerts"}  # auto-refresh these (no typing on them)
+         "Alerts": page_alerts, "Emergency Roll-call": page_rollcall, "Attendance History": page_history}
+LIVE_PAGES = {"Overview", "Live Activity", "Alerts", "Emergency Roll-call"}  # auto-refresh these (no typing on them)
 
 
 # ================================================================ login and shell

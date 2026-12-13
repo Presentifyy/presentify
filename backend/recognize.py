@@ -1,5 +1,5 @@
 """Live loop: camera -> detect -> match -> vote -> attendance rules -> writer queue.
-Keys: i = ENTRY, o = EXIT, q = quit.  Run with --demo for a 5 s cooldown."""
+Keys: i = ENTRY, o = EXIT, s = SAFE (during a roll-call), q = quit.  Run with --demo for a 5 s cooldown."""
 import argparse
 import time
 import warnings
@@ -16,13 +16,17 @@ from matcher import Cooldown, Matcher, Voter
 warnings.filterwarnings("ignore", category=FutureWarning)  # harmless scikit-image notice
 
 GREEN, RED, WHITE = (0, 200, 0), (0, 0, 255), (255, 255, 255)
-MODE_KEYS = {ord("i"): "ENTRY", ord("I"): "ENTRY", ord("o"): "EXIT", ord("O"): "EXIT"}
+MODE_KEYS = {ord("i"): "ENTRY", ord("I"): "ENTRY", ord("o"): "EXIT", ord("O"): "EXIT",
+             ord("s"): "SAFE", ord("S"): "SAFE"}
 
 INSERT_ATT = ("INSERT INTO attendance (roll_no, direction, timestamp, confidence, note) "
               "VALUES (?, ?, ?, ?, ?)")
 UPSERT_STATUS = ("INSERT INTO student_status (roll_no, status, last_seen) VALUES (?, ?, ?) "
                  "ON CONFLICT (roll_no) DO UPDATE SET status = excluded.status, last_seen = excluded.last_seen")
 TOUCH_STATUS = "UPDATE student_status SET last_seen = ? WHERE roll_no = ?"
+MARK_SAFE = ("INSERT INTO rollcall_entries (session_id, roll_no, safe, safe_at, marked_by) "
+             "VALUES (?, ?, 1, ?, 'camera') ON CONFLICT (session_id, roll_no) "
+             "DO UPDATE SET safe = 1, safe_at = excluded.safe_at, marked_by = 'camera'")
 ALERT_COOLDOWN = 30  # seconds between unknown-face / tailgating alerts
 
 
@@ -99,6 +103,9 @@ class Recognizer:
         """ENTRY -> IN, EXIT -> OUT. No duplicate row if the status would not change."""
         if not self.cooldown.ready((roll, self.mode), self.cooldown_seconds):
             return
+        if self.mode == "SAFE":
+            self.mark_safe(roll, name, score)
+            return
         new, now = ("IN" if self.mode == "ENTRY" else "OUT"), config.now()
         current = self.cache.get_status(roll)
         if current == new:
@@ -121,7 +128,25 @@ class Recognizer:
     def show(self, roll, text, seconds=2):
         self.flash[roll] = (text, time.monotonic() + seconds)
 
+    def mark_safe(self, roll, name, score):
+        """Emergency roll-call: a scan at the assembly point marks the student safe."""
+        sid, now = self.cache.session_id, config.now()
+        if sid is None:
+            self.set_mode("ENTRY")  # roll-call ended on the dashboard
+            return
+        if roll in self.cache.safe:
+            self.show(roll, "already SAFE")
+            return
+        self.writer.put([(MARK_SAFE, (sid, roll, now)),
+                         (INSERT_ATT, (roll, "SAFE", now, round(score, 3), f"roll-call {sid}"))])
+        self.cache.safe.add(roll)
+        self.show(roll, f"SAFE {now:%H:%M}")
+        print(f"[{now:%H:%M:%S}] {name} ({roll}) -> SAFE (roll-call {sid})")
+
     def set_mode(self, mode):
+        if mode == "SAFE" and self.cache.session_id is None:
+            print("SAFE mode needs an active roll-call. Start one on the dashboard.")
+            return
         if mode != self.mode:
             self.mode = mode
             self.voter.clear()  # Why: votes from the old mode must not count in the new one
@@ -136,6 +161,8 @@ class Recognizer:
             text, until = self.flash.get(roll, ("", 0))
             if roll and time.monotonic() < until:
                 cv2.putText(frame, text, (x1, y2 + 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, color, 2)
+        if self.mode == "SAFE" and self.cache.session_id is None:
+            self.set_mode("ENTRY")  # Why: SAFE is only valid while a roll-call is active
         cv2.putText(frame, f"MODE: {self.mode}", (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 1, WHITE, 2)
 
 
