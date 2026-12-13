@@ -618,9 +618,43 @@ def page_curfew():
                         st.error(f"Could not save the override: {type(e).__name__}.")
 
 
+def page_students():
+    hero("Directory", "Students", "Edit residents' details. Face enrollment stays on the recognizer laptop (enroll.py).")
+    df = run("SELECT roll_no, name, room, email, on_leave FROM students ORDER BY room, name")
+    if df.empty:
+        empty("No students enrolled yet", "Run python backend/enroll.py on the recognizer laptop to add one.")
+        return
+    df["email"] = df["email"].fillna("")
+    df["on_leave"] = df["on_leave"].astype(int).astype(bool)
+    q = st.text_input("Search", placeholder="Name, roll number or room").strip().lower()
+    shown = df[df.apply(lambda r: q in f"{r['name']} {r['roll_no']} {r['room']}".lower(), axis=1)] if q else df
+    st.caption(f"{len(shown)} of {len(df)} students · click a cell to edit, then Save changes")
+    edited = st.data_editor(shown, hide_index=True, width="stretch", key="students_editor", disabled=["roll_no"],
+                            column_config={"roll_no": "Roll no", "name": st.column_config.TextColumn("Name", required=True),
+                                           "room": "Room", "email": "Email",
+                                           "on_leave": st.column_config.CheckboxColumn("On leave")})
+    changed = edited[(edited != shown).any(axis=1)]
+    if changed.empty:
+        return
+    bad = [r["name"] for _, r in changed.iterrows() if r["email"] and "@" not in r["email"]]
+    if bad:
+        st.error("Fix the email address for: " + ", ".join(bad))
+    elif st.button(f"Save changes ({len(changed)})", type="primary"):
+        try:
+            for _, r in changed.iterrows():
+                run("UPDATE students SET name = %s, room = %s, email = %s, on_leave = %s WHERE roll_no = %s",
+                    (r["name"].strip(), str(r["room"]).strip(), r["email"].strip() or None,
+                     int(r["on_leave"]), r["roll_no"]), fetch=False)
+            st.session_state.pop("students_editor", None)
+            st.success(f"Saved {len(changed)} student(s).")
+        except Exception as e:
+            st.error(f"Could not save: {type(e).__name__}.")
+
+
 PAGES = {"Overview": page_overview, "Live Activity": page_live, "Who's Inside": page_inside,
          "Alerts": page_alerts, "Emergency Roll-call": page_rollcall,
-         "Curfew Management": page_curfew, "Attendance History": page_history}
+         "Curfew Management": page_curfew, "Attendance History": page_history,
+         "Students": page_students}
 LIVE_PAGES = {"Overview", "Live Activity", "Alerts", "Emergency Roll-call"}  # auto-refresh these (no typing on them)
 
 
@@ -704,4 +738,4 @@ def main():
         st.error(f"Something went wrong loading this page: {type(e).__name__}. Try refreshing.")
 
 
-main()
+
