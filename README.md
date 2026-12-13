@@ -93,3 +93,19 @@ Measured with `MATCH_THRESHOLD = ____`, laptop webcam, indoor light.
 7. Robustness: restart mid-window (no duplicate emails); turn Wi-Fi off briefly (video keeps running, events
    upload after reconnect); clear the email settings (nothing crashes).
 
+## Known limitations
+
+- **No liveness or anti-spoofing:** a photo of an enrolled student can fool the camera. This matters more because
+  being marked present has consequences.
+- Look-alikes can be confused; accuracy drops with poor light, masks and strong angles.
+- Tailgating detection is a heuristic, not a guarantee.
+- The prototype uses one camera that switches roles by key press; a real deployment would use fixed cameras.
+- The dashboard refreshes by polling (≈5 s), uses one shared warden password, and free hosting tiers sleep when idle.
+- InsightFace's pretrained models are for non-commercial research use. Only consenting volunteers' data may be used.
+- Out of scope: multi-camera processing, user accounts, SMS/WhatsApp, a student app, recognition in the cloud.
+
+## Privacy
+
+Face templates and snapshots stay on the recognizer laptop and are git-ignored (`data/`). Emails contain
+only names, roll numbers, rooms, statuses and times — never images. Secrets live only in `.env` and
+`.streamlit/secrets.toml`, which are git-ignored.
