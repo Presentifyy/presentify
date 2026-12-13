@@ -738,4 +738,4 @@ def main():
         st.error(f"Something went wrong loading this page: {type(e).__name__}. Try refreshing.")
 
 
-
+main()
