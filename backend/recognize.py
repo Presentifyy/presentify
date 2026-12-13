@@ -1,6 +1,7 @@
 """Live loop: camera -> detect -> match -> vote -> attendance rules -> writer queue.
-Keys: i = ENTRY, o = EXIT, s = SAFE (during a roll-call), q = quit.  Run with --demo for a 5 s cooldown."""
+Keys: i = ENTRY, o = EXIT, s = SAFE (during a roll-call), r = send curfew reminders now (demo), q = quit.  Run with --demo for a 5 s cooldown."""
 import argparse
+import threading
 import time
 import warnings
 
@@ -8,6 +9,7 @@ import cv2
 from insightface.app import FaceAnalysis
 
 import config
+from curfew_notifier import CurfewNotifier
 import alerts
 import db
 from camera_reader import CameraReader
@@ -41,6 +43,8 @@ class Recognizer:
         db.sync_students(setup)
         setup.close()
         self.writer, self.cache = db.Writer(), db.Cache()
+        self.notifier = CurfewNotifier(self.writer)
+        self.pending_mode = (None, 0.0)  # (mode, deadline) for the curfew-window double press
         self.mode, self.results, self.flash = "ENTRY", [], {}  # flash: roll_no -> (text, until)
         self.last_known, self.last_unknown = 0.0, 0.0  # times of the latest confirmations
         alerts.cleanup_snapshots()
@@ -117,6 +121,8 @@ class Recognizer:
                          (UPSERT_STATUS, (roll, new, now))])  # one transaction
         self.cache.set_status(roll, new)                      # update cache immediately
         self.show(roll, f"marked {new} {now:%H:%M}")
+        if new == "IN":  # check in the background: it reads the database, the video must not wait
+            threading.Thread(target=self.check_self_correction, args=(roll, name, now), daemon=True).start()
         if new == "IN" and alerts.in_curfew(now):
             s = self.cache.students.get(roll, {})
             alerts.create_alert(self.writer, "LATE_ENTRY", roll, f"Entered at {now:%H:%M} after curfew",
@@ -124,6 +130,26 @@ class Recognizer:
                                        f"Name: {name}\nRoll no: {roll}\n"
                                        f"Room: {s.get('room', '?')}\nTime: {now:%H:%M}"))
         print(f"[{now:%H:%M:%S}] {name} ({roll}) -> {new}  score={score:.2f}" + (f"  ({note})" if note else ""))
+
+    def check_self_correction(self, roll, name, now):
+        """A flagged student who got a reminder today scanned in: tag the row and confirm by email."""
+        room = self.cache.students.get(roll, {}).get("room", "?")
+        if self.notifier.on_marked_in(roll, name, room, now):
+            self.writer.put([("UPDATE attendance SET note = 'self-correction' "
+                              "WHERE roll_no = ? AND timestamp = ? AND direction = 'IN'", (roll, now))])
+            self.show(roll, "MARKED PRESENT", seconds=3)
+            print(f"[curfew] self-correction: {name} ({roll}) is now inside")
+
+    def request_mode(self, mode):
+        """During the curfew window, leaving ENTRY needs a second key press within 3 s."""
+        if self.mode == "ENTRY" and mode != "ENTRY" and self.notifier.in_reminder_window():
+            want, deadline = self.pending_mode
+            if want != mode or time.monotonic() > deadline:
+                self.pending_mode = (mode, time.monotonic() + 3)
+                print(f"Curfew window: press again within 3 s to switch to {mode}")
+                return
+        self.pending_mode = (None, 0.0)
+        self.set_mode(mode)
 
     def show(self, roll, text, seconds=2):
         self.flash[roll] = (text, time.monotonic() + seconds)
@@ -164,6 +190,11 @@ class Recognizer:
         if self.mode == "SAFE" and self.cache.session_id is None:
             self.set_mode("ENTRY")  # Why: SAFE is only valid while a roll-call is active
         cv2.putText(frame, f"MODE: {self.mode}", (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 1, WHITE, 2)
+        if self.notifier.in_reminder_window():
+            cv2.putText(frame, "CURFEW WINDOW: ENTRY MODE", (20, 80), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 165, 255), 2)
+        if self.pending_mode[0] and time.monotonic() < self.pending_mode[1]:
+            cv2.putText(frame, f"Press again to switch to {self.pending_mode[0]}", (20, 115),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 165, 255), 2)
 
 
 def main():
@@ -186,7 +217,9 @@ def main():
                 cv2.imshow("Presentify", frame)
             key = cv2.waitKey(30) & 0xFF
             if key in MODE_KEYS:
-                rec.set_mode(MODE_KEYS[key])
+                rec.request_mode(MODE_KEYS[key])
+            elif key in (ord("r"), ord("R")):  # demo: run the reminder step now
+                threading.Thread(target=rec.notifier.run_reminders, kwargs={"force": True}, daemon=True).start()
             elif key in (ord("q"), ord("Q")):
                 break
     finally:

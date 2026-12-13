@@ -539,8 +539,88 @@ def page_rollcall():
             st.rerun()
 
 
+def page_curfew():
+    curfew = setting("CURFEW_TIME", "22:00")
+    hero("Curfew", "Curfew management", f"Tonight's curfew is {curfew} · flagged students, leave and manual overrides")
+    day = datetime.now(TZ).date().isoformat()
+    df = run("SELECT s.name, s.roll_no, s.room, s.email, st.status, st.last_seen, n.sent_at, n.ok, "
+             "r.sent_at AS resolved_at FROM notification_log n JOIN students s ON s.roll_no = n.roll_no "
+             "LEFT JOIN student_status st ON st.roll_no = s.roll_no "
+             "LEFT JOIN notification_log r ON r.day = n.day AND r.roll_no = n.roll_no AND r.kind = 'RESOLVED_STUDENT' "
+             "WHERE n.day = %s AND n.kind = 'STUDENT_REMINDER' ORDER BY s.room, s.name", (day,))
+    resolved = df["status"].eq("IN") if not df.empty else pd.Series(dtype=bool)
+    kpis([("Curfew", curfew, "Asia/Karachi", "navy"),
+          ("Flagged today", len(df), "not inside at reminder time", "amber"),
+          ("Resolved", int(resolved.sum()), "now marked inside", "green"),
+          ("No email on file", int(df["email"].isna().sum()) if not df.empty else 0, "could not be reminded", "red")])
+    if df.empty:
+        empty("No students flagged today", "Flagged students appear here once the reminder step runs "
+              "(automatically before curfew, or press r on the recognizer).")
+    else:
+        out = pd.DataFrame({
+            "Student": df["name"], "Roll no": df["roll_no"], "Room": df["room"],
+            "Email": df["email"].map(lambda e: "Yes" if isinstance(e, str) and e else "No"),
+            "Reminder": fmt(df["sent_at"], "%H:%M"),
+            "State": resolved.map({True: "Resolved", False: "Unresolved"}),
+            # self-scan time if logged, otherwise the last time they were seen (e.g. warden override)
+            "Resolved at": fmt(df["resolved_at"].fillna(df["last_seen"]), "%H:%M").where(resolved, "—")})
+        BADGE.update({"Resolved": "b-green", "Unresolved": "b-amber"})
+        panel("Flagged students", html_table(out, badge_cols=("State",), mono_cols=("Reminder", "Resolved at")))
+
+    left, right = st.columns(2, gap="medium")
+    with left:
+        st.markdown("#### Approved leave")
+        st.caption("Students on leave are skipped by reminders and the curfew list.")
+        students = run("SELECT name, roll_no, room, on_leave FROM students ORDER BY room, name")
+        if students.empty:
+            empty("No students", "Enroll students first.")
+        else:
+            students["on_leave"] = students["on_leave"].astype(int).astype(bool)
+            edited = st.data_editor(students, hide_index=True, width="stretch", key="leave_editor",
+                                    disabled=["name", "roll_no", "room"],
+                                    column_config={"name": "Student", "roll_no": "Roll no", "room": "Room",
+                                                   "on_leave": st.column_config.CheckboxColumn("On leave")})
+            changed = edited[edited["on_leave"] != students["on_leave"]]
+            if not changed.empty and st.button("Save leave changes", type="primary"):
+                for _, row in changed.iterrows():
+                    run("UPDATE students SET on_leave = %s WHERE roll_no = %s",
+                        (int(row["on_leave"]), row["roll_no"]), fetch=False)
+                st.success(f"Saved {len(changed)} change(s).")
+    with right:
+        st.markdown("#### Warden override")
+        st.caption("Manual administrative action: marks a student inside without a camera scan. It is logged.")
+        if st.session_state.get("override_msg"):
+            st.success(st.session_state.pop("override_msg"))
+        outside = run("SELECT s.name, s.roll_no FROM students s LEFT JOIN student_status st ON st.roll_no = s.roll_no "
+                      "WHERE st.status IS NULL OR st.status <> 'IN' ORDER BY s.name")
+        if outside.empty:
+            empty("Everyone is inside", "No override needed.")
+            return
+        with st.form("override", clear_on_submit=True):
+            who = st.selectbox("Student", outside["roll_no"],
+                               format_func=lambda r: f"{outside.set_index('roll_no').at[r, 'name']} ({r})")
+            reason = st.text_input("Reason (required)", placeholder="e.g. seen in common room, camera missed")
+            sure = st.checkbox("I confirm this student is inside the hostel")
+            if st.form_submit_button("Mark present", type="primary"):
+                if not reason.strip() or not sure:
+                    st.error("Type a reason and tick the confirmation first.")
+                else:
+                    try:
+                        now = ts_param(datetime.now(TZ))
+                        run("INSERT INTO attendance (roll_no, direction, timestamp, confidence, note) "
+                            "VALUES (%s, 'IN', %s, NULL, %s)", (who, now, f"warden override: {reason.strip()}"), fetch=False)
+                        run("INSERT INTO student_status (roll_no, status, last_seen) VALUES (%s, 'IN', %s) "
+                            "ON CONFLICT (roll_no) DO UPDATE SET status = 'IN', last_seen = excluded.last_seen",
+                            (who, now), fetch=False)
+                        st.session_state.override_msg = "Marked present. The override is recorded in Attendance History."
+                        st.rerun()  # refresh the lists so the student shows as Resolved
+                    except Exception as e:
+                        st.error(f"Could not save the override: {type(e).__name__}.")
+
+
 PAGES = {"Overview": page_overview, "Live Activity": page_live, "Who's Inside": page_inside,
-         "Alerts": page_alerts, "Emergency Roll-call": page_rollcall, "Attendance History": page_history}
+         "Alerts": page_alerts, "Emergency Roll-call": page_rollcall,
+         "Curfew Management": page_curfew, "Attendance History": page_history}
 LIVE_PAGES = {"Overview", "Live Activity", "Alerts", "Emergency Roll-call"}  # auto-refresh these (no typing on them)
 
 
