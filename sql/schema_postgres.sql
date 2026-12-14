@@ -4,7 +4,8 @@ CREATE TABLE IF NOT EXISTS students (
     roll_no TEXT PRIMARY KEY, name TEXT NOT NULL, room TEXT,
     enrolled_at TIMESTAMPTZ DEFAULT now(),
     email TEXT,
-    on_leave SMALLINT NOT NULL DEFAULT 0
+    on_leave SMALLINT NOT NULL DEFAULT 0,
+    active SMALLINT NOT NULL DEFAULT 1       -- 0 = removed by the warden (history kept)
 );
 CREATE TABLE IF NOT EXISTS attendance (
     id BIGSERIAL PRIMARY KEY,
