@@ -3,7 +3,8 @@ CREATE TABLE IF NOT EXISTS students (
     roll_no TEXT PRIMARY KEY, name TEXT NOT NULL, room TEXT,
     enrolled_at TEXT DEFAULT (datetime('now','localtime')),
     email TEXT,
-    on_leave INTEGER NOT NULL DEFAULT 0
+    on_leave INTEGER NOT NULL DEFAULT 0,
+    active INTEGER NOT NULL DEFAULT 1        -- 0 = removed by the warden (history kept)
 );
 CREATE TABLE IF NOT EXISTS attendance (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
