@@ -56,6 +56,8 @@ class Recognizer:
             if f.bbox[2] - f.bbox[0] < config.MIN_FACE_WIDTH:
                 continue  # tiny faces give unreliable embeddings
             roll, name, score = self.matcher.match(f.normed_embedding)
+            if roll and self.cache.students and roll not in self.cache.students:
+                roll, name = None, "UNKNOWN"  # Why: student was removed on the dashboard
             self.results.append((f.bbox, roll, name, score))
         self.voter.add_cycle(r[1] or "UNKNOWN" for r in self.results)
         for bbox, roll, name, score in self.results:
