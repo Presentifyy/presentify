@@ -123,6 +123,9 @@ Full step-by-step test plan: [TESTING.md](TESTING.md).
    `notification_log` guarantees each message is sent at most once per day, even after restarts.
 7. **Dashboard:** Overview, Live Activity, Who's Inside, Alerts, Emergency Roll-call, Curfew Management
    (leave + warden override with a reason), Attendance History (filters + CSV), Students (edit details).
+8. **Student management:** the warden can edit a student's name, room, email and leave status, or remove a student
+   from the dashboard. Removal deactivates them (they disappear from all lists and are no longer recognized) while
+   keeping their attendance history, and can be undone with Restore. Face data stays on the recognizer laptop.
 
 ## Results
 
