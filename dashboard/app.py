@@ -286,7 +286,7 @@ def events(limit=None, where="", params=()):
 
 def students_with_status():
     df = run("SELECT s.name, s.roll_no, s.room, st.status, st.last_seen FROM students s "
-             "LEFT JOIN student_status st ON st.roll_no = s.roll_no ORDER BY s.room, s.name")
+             "LEFT JOIN student_status st ON st.roll_no = s.roll_no WHERE s.active = 1 ORDER BY s.room, s.name")
     if not df.empty:
         df["state"] = df["status"].map({"IN": "Inside", "OUT": "Outside"}).fillna("Not seen yet")
     return df
@@ -468,14 +468,16 @@ def start_rollcall():
     run("INSERT INTO rollcall_sessions (started_at) VALUES (%s)", (ts_param(datetime.now(TZ)),), fetch=False)
     sid = int(active_session()["id"])
     run("INSERT INTO rollcall_entries (session_id, roll_no) "
-        "SELECT %s, roll_no FROM student_status WHERE status = 'IN'", (sid,), fetch=False)
+        "SELECT %s, st.roll_no FROM student_status st JOIN students s ON s.roll_no = st.roll_no "
+        "WHERE st.status = 'IN' AND s.active = 1", (sid,), fetch=False)
 
 
 def page_rollcall():
     sess = active_session()
     if sess is None:
         hero("Emergency", "Emergency roll-call", "Account for every resident at the assembly point")
-        n_in = int(run("SELECT COUNT(*) AS n FROM student_status WHERE status = 'IN'")["n"][0])
+        n_in = int(run("SELECT COUNT(*) AS n FROM student_status st JOIN students s ON s.roll_no = st.roll_no "
+                       "WHERE st.status = 'IN' AND s.active = 1")["n"][0])
         panel("How it works",
               f"<p>Starting a roll-call takes everyone currently marked <b>inside</b> "
               f"(<b class='mono'>{n_in}</b> students right now) as the expected list. Students become safe "
@@ -571,7 +573,7 @@ def page_curfew():
     with left:
         st.markdown("#### Approved leave")
         st.caption("Students on leave are skipped by reminders and the curfew list.")
-        students = run("SELECT name, roll_no, room, on_leave FROM students ORDER BY room, name")
+        students = run("SELECT name, roll_no, room, on_leave FROM students WHERE active = 1 ORDER BY room, name")
         if students.empty:
             empty("No students", "Enroll students first.")
         else:
@@ -592,7 +594,7 @@ def page_curfew():
         if st.session_state.get("override_msg"):
             st.success(st.session_state.pop("override_msg"))
         outside = run("SELECT s.name, s.roll_no FROM students s LEFT JOIN student_status st ON st.roll_no = s.roll_no "
-                      "WHERE st.status IS NULL OR st.status <> 'IN' ORDER BY s.name")
+                      "WHERE s.active = 1 AND (st.status IS NULL OR st.status <> 'IN') ORDER BY s.name")
         if outside.empty:
             empty("Everyone is inside", "No override needed.")
             return
@@ -618,9 +620,39 @@ def page_curfew():
                         st.error(f"Could not save the override: {type(e).__name__}.")
 
 
+def remove_section():
+    """Remove = deactivate. History stays; the recognizer stops matching them within ~2 s."""
+    with st.expander("Remove or restore a student"):
+        if st.session_state.get("remove_msg"):
+            st.success(st.session_state.pop("remove_msg"))
+        active = run("SELECT roll_no, name, room FROM students WHERE active = 1 ORDER BY name")
+        if not active.empty:
+            label = {r.roll_no: f"{r.name} ({r.roll_no}, room {r.room})" for r in active.itertuples()}
+            who = st.selectbox("Student to remove", list(label), format_func=label.get, key="rm_who")
+            sure = st.checkbox("I understand: they disappear from lists and are no longer recognized. "
+                               "Their attendance history is kept.", key="rm_sure")
+            if st.button("Remove student", disabled=not sure):
+                run("UPDATE students SET active = 0 WHERE roll_no = %s", (who,), fetch=False)
+                run("DELETE FROM student_status WHERE roll_no = %s", (who,), fetch=False)
+                st.session_state.remove_msg = f"Removed {label[who]}."
+                st.rerun()
+        removed = run("SELECT roll_no, name FROM students WHERE active = 0 ORDER BY name")
+        if not removed.empty:
+            st.caption("Removed students")
+            back = st.selectbox("Restore", removed["roll_no"], key="rs_who",
+                                format_func=lambda r: f"{removed.set_index('roll_no').at[r, 'name']} ({r})")
+            if st.button("Restore student"):
+                run("UPDATE students SET active = 1 WHERE roll_no = %s", (back,), fetch=False)
+                st.session_state.remove_msg = "Student restored."
+                st.rerun()
+        st.caption("Face data stays on the recognizer laptop. To erase it completely, delete "
+                   "data/embeddings/<roll>.npz and the entry in data/students.json there.")
+
+
 def page_students():
     hero("Directory", "Students", "Edit residents' details. Face enrollment stays on the recognizer laptop (enroll.py).")
-    df = run("SELECT roll_no, name, room, email, on_leave FROM students ORDER BY room, name")
+    remove_section()
+    df = run("SELECT roll_no, name, room, email, on_leave FROM students WHERE active = 1 ORDER BY room, name")
     if df.empty:
         empty("No students enrolled yet", "Run python backend/enroll.py on the recognizer laptop to add one.")
         return
