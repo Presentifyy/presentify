@@ -47,7 +47,7 @@ class CurfewNotifier:
         return self.db.query(
             "SELECT s.roll_no, s.name, s.room, s.email FROM students s "
             "LEFT JOIN student_status st ON st.roll_no = s.roll_no "
-            "WHERE s.on_leave = 0 AND (st.status IS NULL OR st.status <> 'IN') ORDER BY s.room, s.name")
+            "WHERE s.on_leave = 0 AND s.active = 1 AND (st.status IS NULL OR st.status <> 'IN') ORDER BY s.room, s.name")
 
     def send(self, to, subject, body, day, roll, kind):
         """Email in the background; mark the log row ok only if the send succeeded."""
