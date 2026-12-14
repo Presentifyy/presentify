@@ -115,6 +115,7 @@ MIGRATIONS = [
     ("students", "email", "TEXT"),
     ("students", "on_leave", "SMALLINT NOT NULL DEFAULT 0"),
     ("alerts", "sent_email", "SMALLINT NOT NULL DEFAULT 0"),
+    ("students", "active", "SMALLINT NOT NULL DEFAULT 1"),
 ]
 
 
@@ -229,7 +230,7 @@ class Cache:
 
     def refresh(self):
         try:
-            students = self.db.query("SELECT roll_no, name, room, email, on_leave FROM students")
+            students = self.db.query("SELECT roll_no, name, room, email, on_leave FROM students WHERE active = 1")
             status = self.db.query("SELECT roll_no, status FROM student_status")
             sess = self.db.query("SELECT id FROM rollcall_sessions WHERE ended_at IS NULL "
                                  "ORDER BY id DESC LIMIT 1")
