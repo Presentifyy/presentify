@@ -9,7 +9,7 @@ email, and runs an emergency roll-call. Wardens monitor everything on a web dash
 | **Course** | CS 272 Artificial Intelligence |
 | **Instructor** | Sir. Sohail Iqbal|
 | **Team** | Manahel Zulqarnain (CMS. 540650), Talha Asif (CMS. 576751), Muhammad Bilal (CMS. 542332) |
-| **Demo video** | ___ (YouTube link) |
+| **Demo video** | https://drive.google.com/file/d/1EIpEJGayuUigLRTRpf1UVxAQHLk6MSol/view?usp=share_link (Drive link) |
 | **Live dashboard** | https://presentifyy.streamlit.app (Streamlit link, password given to the instructor separately) |
 
 ## Contents
