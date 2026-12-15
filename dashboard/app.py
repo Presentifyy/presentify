@@ -187,6 +187,7 @@ button[kind="segmented_controlActive"], [data-testid="stBaseButton-segmented_con
 .login-brand li::before { content:"—"; color: #2dd4bf; margin-right: 10px; }
 .login-form h2 { font-size: 1.5rem; font-weight:800; margin: 18px 0 4px; padding:0; color: var(--ink); }
 .login-form p { color: var(--muted); margin-bottom: 14px; }
+[data-testid="InputInstructions"] { display:none !important; }
 [data-testid="stForm"] { background:#fff; border:1px solid var(--line); border-radius: 16px; padding: 22px; }
 
 @media (max-width: 700px) {
@@ -698,7 +699,7 @@ def login():
     with left:
         html_block('<div class="login-brand"><div class="logo"><div class="logo-mark">P</div>'
                    '<div class="logo-text">Presentify</div></div>'
-                   '<h1>Know who is present,<br>at a glance.</h1>'
+                   '<h1>Know who is home,<br>at a glance.</h1>'
                    '<p>Face-recognition attendance for the hostel entrance. Built for wardens.</p>'
                    '<ul><li>Live entry and exit log</li><li>Curfew and late-entry alerts</li>'
                    '<li>Emergency roll-call in one click</li></ul></div>')
@@ -706,6 +707,8 @@ def login():
         html_block('<div class="login-form"><h2>Warden sign in</h2>'
                    '<p>Enter the dashboard password to continue.</p></div>')
         with st.form("login"):
+            st.selectbox("Hostel", ["Zakariya Hostel", "Razi", "Hajveri", "Fatima 1", "Fatima 2", "Fatima 3",
+                                    "Fatima 4", "Fatima 5", "Maryam", "Khadija", "Amna"])  # display only for now
             entered = st.text_input("Password", type="password", placeholder="Dashboard password",
                                     autocomplete="new-password")  # stops browsers offering saved emails
             if st.form_submit_button("Sign in", type="primary", width="stretch"):
