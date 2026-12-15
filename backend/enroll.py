@@ -85,6 +85,24 @@ def build_template(samples):
     return template, samples
 
 
+def save_to_db(roll_no, name, room, email):
+    """Write this student to the database straight away (also re-activates a removed student).
+    Why: the dashboard should show a new student without restarting the recognizer."""
+    import db
+    d = db.Database()
+    try:
+        db.init_schema(d)
+        d.execute("INSERT INTO students (roll_no, name, room, email, active) VALUES (?, ?, ?, ?, 1) "
+                  "ON CONFLICT (roll_no) DO UPDATE SET name = excluded.name, room = excluded.room, "
+                  "email = excluded.email, active = 1", (roll_no, name, room, email or None))
+        print(f"Saved to the {config.DB_BACKEND} database. It appears on the dashboard within a few seconds.")
+    except Exception as e:  # the local files are already saved, so nothing is lost
+        print(f"WARNING: could not reach the database ({type(e).__name__}). "
+              "The student is saved locally and will be added when recognize.py starts.")
+    finally:
+        d.close()
+
+
 def main():
     name = input("Full name: ").strip()
     roll_no = input("Roll no: ").strip()
@@ -113,12 +131,8 @@ def main():
 
     print(f"Saved {name} ({roll_no}), room {room}.")
     print(f"Reminder emails go to: {email or 'nobody (no email given)'}")
+    save_to_db(roll_no, name, room, email)
 
 
 if __name__ == "__main__":
     main()
-
-    import db  # Why: copy the new student to the database straight away
-    d = db.Database()
-    db.init_schema(d)
-    db.sync_students(d)
