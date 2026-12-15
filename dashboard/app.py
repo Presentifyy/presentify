@@ -699,7 +699,7 @@ def login():
     with left:
         html_block('<div class="login-brand"><div class="logo"><div class="logo-mark">P</div>'
                    '<div class="logo-text">Presentify</div></div>'
-                   '<h1>Know who is home,<br>at a glance.</h1>'
+                   '<h1>Know who is present,<br>at a glance.</h1>'
                    '<p>Face-recognition attendance for the hostel entrance. Built for wardens.</p>'
                    '<ul><li>Live entry and exit log</li><li>Curfew and late-entry alerts</li>'
                    '<li>Emergency roll-call in one click</li></ul></div>')
